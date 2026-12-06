@@ -7,7 +7,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -132,3 +135,35 @@ def test_baseline_single_source_covers_all_published_numbers() -> None:
 
     # 4) 基线自身自洽：覆盖率必须 ≥ 门禁
     assert baseline["coverage_total"] >= baseline["coverage_gate"]
+
+
+def test_baseline_backend_count_matches_actual_collection() -> None:
+    """基线后端用例数必须与 pytest 实际收集数一致（增删用例不同步即红）.
+
+    旧守卫只把 ``backend_passed`` 与 README 文本互校，不与真实收集比对，
+    发布基线 2155 与当时实际收集 2156 的偏差因此长期无人发现。
+    ``backend_collected`` 随用例增删同步；``backend_passed`` 是已发布基线，
+    随发版上移，此处只校验它不超过实际收集数（不得对外虚报）。
+    """
+    baseline = json.loads((ROOT / "docs" / "baseline.json").read_text(encoding="utf-8"))
+    # 子进程不得继承 coverage 的 COV_CORE_*（否则 collect-only 也会落 .coverage.* 产物）
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COV_CORE_")}
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
+        cwd=ROOT, env=env, capture_output=True, text=True,
+        encoding="utf-8", errors="replace",
+    )
+    assert proc.returncode == 0, (
+        f"pytest --collect-only 失败:\n{proc.stdout[-2000:]}\n{proc.stderr[-2000:]}")
+
+    m = re.search(r"(\d+)(?:/\d+)? tests collected(?: \((\d+) deselected\))?", proc.stdout)
+    assert m, f"未解析到收集汇总行:\n{proc.stdout[-2000:]}"
+    collected, deselected = int(m.group(1)), int(m.group(2) or 0)
+
+    assert collected == baseline["backend_collected"], (
+        f"实际收集 {collected} != baseline.json backend_collected "
+        f"{baseline['backend_collected']}（增删用例后请同步 docs/baseline.json）")
+    assert deselected == baseline["backend_deselected"], (
+        f"实际 deselected {deselected} != baseline.json {baseline['backend_deselected']}")
+    assert baseline["backend_passed"] <= collected, (
+        f"已发布基线 backend_passed {baseline['backend_passed']} 超过实际收集 {collected}")

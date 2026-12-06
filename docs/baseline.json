@@ -1,5 +1,6 @@
 {
   "backend_passed": 2155,
+  "backend_collected": 2173,
   "backend_deselected": 4,
   "coverage_total": 91.46,
   "coverage_gate": 91,
@@ -9,5 +10,5 @@
   "i18n_hardcoded": 0,
   "ruff": "clean",
   "reproduce": "python -m pytest tests/ -q --cov=core --cov=webui --cov-branch --cov-report=term-missing --cov-fail-under=91",
-  "note": "单一真值源（WP11a + P1-5 扩面）：由 tests/test_version_consistency.py 校验双语 README 徽章/基线行（后端/前端用例数、覆盖率、e2e）、ci.yml job 数、SECURITY.md 受支持版本表。本文件记录的是 **v1.12.0 已发布基线**；下一版开发期的用例增量随发版统一上移，勿在开发期单独改 backend_passed。"
+  "note": "单一真值源（WP11a + P1-5 扩面）：由 tests/test_version_consistency.py 校验双语 README 徽章/基线行（后端/前端用例数、覆盖率、e2e）、ci.yml job 数、SECURITY.md 受支持版本表，并把 backend_collected 与 pytest 实际收集数硬校验。backend_collected = 当前收集数（增删用例必须同步，否则守卫红）；backend_passed = 已发布基线通过数（随发版统一上移，勿在开发期单独改）。本文件记录的是 **v1.12.0 已发布基线**。"
 }
