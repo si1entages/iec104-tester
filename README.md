@@ -258,7 +258,7 @@ python sim_tool.py --preset poor_wifi --mode master --host 127.0.0.1
 | `--bridge-upstream-ca-length` / `-ioa-length` | **[bridge]** 上游侧 ASDU 地址长度（独立于监听侧） | 同通用配置 |
 
 > 共 **48** 个参数，与 `python app.py --help` 一致。`--no-browser` / `--demo` 仅 Web UI 入口生效；bridge 专属参数见 [`docs/user_guide.md`](docs/user_guide.md)；ASDU 地址长度见 [`docs/asdu_address_config.md`](docs/asdu_address_config.md)。
-> 监听非回环地址（`--http-host 0.0.0.0`）时请同时设置 `--auth-token` 或 `--auth-config`；均未设置会打印醒目告警。
+> 监听非回环地址（`--http-host 0.0.0.0`）时必须同时设置 `--auth-token` 或 `--auth-config`；均未设置将**拒绝启动**（退出码 2），仅 `--allow-insecure` 可显式放行（限隔离测试网）。
 
 ## ⚙️ 配置
 
@@ -356,17 +356,17 @@ iec104-tester/
 
 ## ⚠️ 已知限制（按用户要求暂缓）
 
-以下两项需要**外部输入**（真机窗口 / 真实厂商样本）才能推进，因此当前实现只做已核实部分，
+以下一项需要**外部输入**（真实厂商样本）才能推进，因此当前实现只做已核实部分，
 未核实处一律在代码与文档中标注「待核实」，**不臆测实现**：
 
-- **文件传输真机复测**：NOF / SCQ / WITH_DEACT / 多节 / FRQ-SRQ 五项开放语义已用第三方从站
-  **lib60870-C v2.4.1** 实测回填，并据此修正了三处互操作问题（文件命令改 `F_SC_NA_1(122)+COT=13`、
-  `F_SR` 后自动发 `SCQ=6` 节请求、停发非标准 `F_FR_NB(128)/F_SR_NB(129)`）；**真机到位后仍需逐项复测**。
-  清单与只读探针见 [`docs/file_transfer_open_items.md`](docs/file_transfer_open_items.md)、
-  字节语义核实见 [`docs/file_transfer_fls.md`](docs/file_transfer_fls.md)。
 - **SCD 私有映射适配**：IEC 61850-80-1 标准映射（`Private/Address(casdu,ioa,ti)`，ti 优先）已支持；
   各厂商对 104 的**私有映射扩展**需 ≥2 份真实 SCD 样本才能归纳规则，当前按 DOType `cdc` 推断兜底
   （见 [`docs/user_guide.md`](docs/user_guide.md) 第 11 节）。
+
+> **文件传输五项已按 2026-11-12 新口径结案**：NOF / SCQ / WITH_DEACT / 多节 / FRQ-SRQ 以本仓真实 TCP 互测 +
+> lib60870-C v2.4.1 / lib60870.NET / otfabric 交叉证据验收，不再要求真机装置窗口；真机到位后**可选**复测，
+> **不作发布门禁**。清单与结论回填见 [`docs/file_transfer_open_items.md`](docs/file_transfer_open_items.md)、
+> 字节语义核实见 [`docs/file_transfer_fls.md`](docs/file_transfer_fls.md)。
 
 > 已交付能力（v1.12.0）与后续计划见 [`PROJECT.md`](PROJECT.md)、[`docs/architecture_plan.md`](docs/architecture_plan.md)。
 

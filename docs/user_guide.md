@@ -804,18 +804,24 @@ stations:
 
 ### 文件传输（详见 [`file_transfer_fls.md`](file_transfer_fls.md)）
 
-> 真机核实步骤与探针脚本见 [`file_transfer_open_items.md`](file_transfer_open_items.md)
-> （5 项开放清单 + `tests/e2e/qa_file_transfer_probe.py`，当前环境无真机，结论待回填）。
+> 5 项（NOF / SCQ / WITH_DEACT / 多节 / FRQ-SRQ）已按 **2026-11-12 新口径结案**：以本仓真实 TCP 互测 +
+> lib60870-C v2.4.1 / lib60870.NET / otfabric 交叉证据验收，不再要求真机装置窗口；真机到位后**可选**复测，
+> **不作发布门禁**。清单、结论回填与只读探针（`tests/e2e/qa_file_transfer_probe.py`）见
+> [`file_transfer_open_items.md`](file_transfer_open_items.md)。
 
-以下开放项**未臆测实现**，待标准正文或真机联调确认：
+各项当前口径（均按交叉证据落地，未按标准正文臆测；有歧义处做成 `file_transfer` 语义档位，默认 `ed1` 不变）：
 
-- **NOF 语义**：Ed.1「文件名」vs Ed.2「文件类型」，目标装置用哪版未知；
-- **目录请求的 SCQ/NOF 组合**：本实现用 **SCQ=5 触发目录上送，是项目约定值**
-  （标准表 5=`SELECT_SECTION`），主/子站内部已闭环，真机联调后定夺（§4.4）；
-- **`WITH_DEACT` 后续动作**：LSQ=2/4 是否必须回去激活确认，未实现；
-- **多节流程**：管理器把整个文件按单节发送，真正的多节累积/逐节校验未实现；
-- **FRQ/SRQ 显示表**：`FileReady`/`SectionReady` 的状态显示文案仍是旧表
-  （两处依据有出入：Schneider「0=肯定/1=否定」vs lib60870「最高位 0x80=否定」），待真机确认。
+- **NOF 语义**：Ed.2 枚举（1=`TRANSPARENT_FILE` 等，见 `known_nof_values()`）与"NOF 必须匹配提供者"
+  已做成 `nof_enum` 显式开关（`ed2` 档位默认开，`ed1` 默认关）；
+- **目录请求的 SCQ/COT 组合**：`ed2` 档位用 `COT=REQUEST(5)` + `SCQ=0`（lib60870.NET / otfabric 共识，
+  SCQ 值不参与判断）；默认 `ed1` 档位保留项目约定 `SCQ=5 + COT=13`（标准表 5=`SELECT_SECTION`），
+  是否把默认值切到 `ed2` 待真机核实后定夺（§4.4）；
+- **`WITH_DEACT` 后续动作**：收到 LSQ=2/4 时主站**不自动**补发去激活（第三方实测不要求）；
+  需要中止传输时可显式去激活（`F_SC_NA_1` SCQ=3/7 + `COT=DEACT`），子站收到后中止并复位；
+- **多节流程**：接收侧已按节逐节累积并逐节校验（CHS / 节长 / 文件长 / 缺节），
+  异常只记录不中止；发送侧按 `file_transfer.section_size` 分节上送；
+- **FRQ/SRQ 否定标志**：按 lib60870-C / lib60870.NET 一致口径「最高位 0x80 = 否定」判定
+  （Schneider 资料「0=肯定/1=否定」与之有出入，未采用）；真机若不同再按实测调整。
 
 ### 平台与打包
 

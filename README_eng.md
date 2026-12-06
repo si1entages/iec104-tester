@@ -322,19 +322,19 @@ iec104-tester/
 
 ## Known limitations (deferred pending external input)
 
-Two items need input from outside this repo (a real device window / real vendor samples), so
-only the verified part is implemented — unverified semantics are marked "to be verified" in
-code and docs and are **never guessed**:
+One item needs input from outside this repo (real vendor samples), so only the verified part is
+implemented — unverified semantics are marked "to be verified" in code and docs and are
+**never guessed**:
 
-- **File transfer device re-test**: the five open semantics (NOF / SCQ / WITH_DEACT /
-  multi-section / FRQ-SRQ) were filled in with a third-party **lib60870-C v2.4.1** slave and
-  three interop fixes followed (file command as `F_SC_NA_1(122)+COT=13`, auto `SCQ=6` section
-  request after `F_SR`, dropping the non-standard `F_FR_NB(128)/F_SR_NB(129)`); a **real
-  device re-test is still pending**. Checklist and read-only probe:
-  [`docs/file_transfer_open_items.md`](docs/file_transfer_open_items.md).
 - **Vendor-private SCD mapping**: the IEC 61850-80-1 standard mapping
   (`Private/Address(casdu,ioa,ti)`, `ti` first) is supported; vendor-specific 104 mapping
   extensions need ≥2 real SCD samples to generalize, so DOType `cdc` inference is the fallback.
+
+> **The five file-transfer items are closed under the 2026-11-12 criterion**: NOF / SCQ /
+> WITH_DEACT / multi-section / FRQ-SRQ were accepted with this repo's real-TCP interop plus
+> cross-evidence from lib60870-C v2.4.1 / lib60870.NET / otfabric, so no real-device window is
+> required; a device re-test is **optional** once hardware is available and is **not a release
+> gate**. Checklist and conclusions: [`docs/file_transfer_open_items.md`](docs/file_transfer_open_items.md).
 
 ## License
 

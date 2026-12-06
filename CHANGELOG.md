@@ -58,7 +58,7 @@
 - 累计口径：全量后端 **2155 passed / 覆盖率 91.46%**（门禁 91）、前端 typecheck +
   **179 单测**（V8 门禁 60.72/63.36/54.46/54.33 全过阈）、i18n 门禁 0、
   Playwright **63 e2e**、ruff 全绿、版本守卫 3 例、mutation 12/12、
-  3 个 workflow YAML 校验通过；CI run `43205150928` **10/10 job 全绿**。
+  3 个 workflow YAML 校验通过；CI run `43205150928` 全绿（ci.yml 9 个 job，其中 test 为 3.11/3.13/3.14 矩阵）。
   `docs/baseline.json` 同步为 v1.12.0 发布基线。
 
 ## [1.11.0] — 2026-11-12

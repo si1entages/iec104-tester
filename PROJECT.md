@@ -264,11 +264,13 @@ Web UI层: webui/ （静态页 + REST/WebSocket）
 - [x] **P1-5 可诊断性 + 真值源扩面**：`api_error()` 统一 4xx——保留 `ok`/`error` 兼容键，纯新增 `code`（missing_field/invalid_field/invalid_json/value_too_long）/`field`/`request_id`（渐进式，先 `/api/frames/decode` 与 `/api/master/start`）；`baseline.json` 增 `ci_jobs`，版本守卫扩到双语 README 覆盖率/e2e、ci.yml 真实 job 数、SECURITY.md 版本表、覆盖率 ≥ 门禁。新增 1 例。
 - [x] **多进程 WAL 修复（CI 实证的现场缺陷）**：e2e-full-flow 的 master(8765)/slave(8766) 两进程同开 `commissioning.db`/`audit.db`，`PRAGMA journal_mode=WAL` 互锁 → slave 崩 `database is locked`。新增 `core/data/sqlite_open.py`：先 `busy_timeout=5000` 再尝试 WAL、`OperationalError` 时记 WARNING 保持当前 journal 模式（WAL 只是性能优化）；两家 store 复用，**不改库文件名**避免升级丢旧数据；真实双进程复现两进程均 exit 0。新增 2 例。
 - [x] **CI 修复**：mutation_smoke 适配 WP1 后的 CA 解码锚点（`common_addr |= data[pos+i] << (8*i)`，12/12 全杀死）。
-  - **验收实测**：全量后端 **2155 passed / 覆盖率 91.46%**（门禁 91）、前端 **179 单测** + V8 门禁全过阈（60.72/63.36/54.46/54.33）、i18n 门禁 EXIT=0、Playwright **63 e2e**、ruff 全绿、版本守卫 3 例、mutation 12/12、3 个 workflow YAML 校验通过；CI run `43205150928` **10/10 job 全绿**（含新增 dependency-audit 与 i18n gate）。
+  - **验收实测**：全量后端 **2155 passed / 覆盖率 91.46%**（门禁 91）、前端 **179 单测** + V8 门禁全过阈（60.72/63.36/54.46/54.33）、i18n 门禁 EXIT=0、Playwright **63 e2e**、ruff 全绿、版本守卫 3 例、mutation 12/12、3 个 workflow YAML 校验通过；CI run `43205150928` 全绿（ci.yml 9 个 job，其中 test 为 3.11/3.13/3.14 矩阵；含新增 dependency-audit 与 i18n gate）。
 
 ### TODO（暂缓，等待外部条件）
 
-- [ ] **C4 真机复测**：真机窗口到位后，按 [`docs/file_transfer_open_items.md`](docs/file_transfer_open_items.md) 的 5 项清单（NOF/SCQ/DEACT/多节/FRQ-SRQ）逐项复测并回填。已完成两轮 lib60870-C v2.4.1 第三方回归（2026-11-07，含 v1.3.0 复测），第三方结论不能替代真机。
+- [x] **C4 真机复测（2026-11-12 按新口径结案）**：[`docs/file_transfer_open_items.md`](docs/file_transfer_open_items.md) 的 5 项（NOF/SCQ/DEACT/多节/FRQ-SRQ）以本仓真实 TCP 互测 + lib60870-C v2.4.1 / lib60870.NET / otfabric 交叉证据逐项结案，不再要求真机装置窗口；真机到位后可选复测，不作发布门禁。
+
+> 当前无待办项；SCD 私有映射适配仍需 ≥2 份真实厂商样本（WP11b 增强项，不设门禁，样本到位后另立工单）。
 
 ## 双应用入口（纯 Web UI）
 

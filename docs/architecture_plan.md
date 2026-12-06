@@ -388,7 +388,7 @@ graph TD
 | **T47** | 发布体验与负例（E5/F2，2026-11-07） | `--version`、README 4 张截图、SECURITY/CHANGELOG；一致性套件新增 8 个畸形 APCI/ASDU 负例（42→50，pytest 汇总同步锁死） |
 | **T48** | 前端依赖大版本升级（v1.3.0，2026-11-07） | Dependabot PR #6（17 项：React 19/antd 6/TS 7/Vite 8/Vitest 5/ECharts 6 等）+ PR #5（`actions/download-artifact` 7→8）；适配 TS7 去 `baseUrl`（`paths: ./src/*`）、antd6 改 `role=combobox`/`role=tabpanel`/aria-label；Vitest5 覆盖率口径重基线 statements 55 / lines 58 / branches 50 / functions 53；合并后 master CI 10/10 绿 |
 | **T49** | antd 6 弃用告警清零 + C4 回归（2026-11-07） | `Alert message→title`、`Space direction→orientation`、`InputNumber addonAfter→suffix`、`Modal maskClosable→mask.closable`、`Statistic valueStyle→styles.content`；前端 antd 告警 0、128 passed、Playwright 22/22；重建 `webui/static/app`；lib60870 第三方 800B 多节回归通过（真机仍待） |
-| **T50** | C4 真机复测（暂缓，待装置窗口） | 按 `docs/file_transfer_open_items.md` 5 项（NOF/SCQ/DEACT/多节/FRQ-SRQ）逐项复测并回填；已完成两轮 lib60870-C v2.4.1 第三方回归（含 v1.3.0），不替代真机 |
+| **T50** | C4 真机复测（✅ 2026-11-12 按新口径结案） | 按 `docs/file_transfer_open_items.md` 5 项（NOF/SCQ/DEACT/多节/FRQ-SRQ）以本仓真实 TCP 互测 + lib60870-C v2.4.1 / lib60870.NET / otfabric 交叉证据结案，不再要求真机装置窗口；真机到位后可选复测，不作发布门禁 |
 | **T51** | 悬停翻译契约错位修复（2026-11-07） | 报文查看器悬停恒显示「翻译失败」：后端 `GET /api/frames/decode` 按契约 §2.9 返回扁平 `{ok, format, segments}`，前端误读 `r.translation`（自 `810c340` 起）；前端类型与组件对齐扁平结构、单测 mock 改为真实响应，新增 Playwright `frame-translate.spec.ts`（真实后端 + 浏览器悬停），端点测试锁定键集 `{ok, format, segments}`；前端 128 passed、Playwright 23/23、`webui/static/app` 已重建 |
 | **T52** | API 响应契约单一源（2026-11-07） | `api/contract.ts` 零依赖 schema DSL（`ApiContractError` 带 JSON 路径）+ `api/contracts.ts` 覆盖全部 JSON 响应 + `apiGet/apiPost/apiPostText` 每次校验 + `ContractKeyChecks` 编译期键集比对（接口多/少字段 `tsc` 失败）+ Playwright `api-contract.spec.ts`（真实后端 × 同一 schema；主站/子站只读矩阵、幂等命令、连接+总召运行态）；修正 `SessionExport` 信封形状、`HistoryStats` 未启用零值、参数状态未连接 `{ok:false,error}`；前端 136 passed、Playwright 27/27、后端 1545 passed |
 | **T53** | 单文件发布 + 工作台骨架（2026-11-07） | 一个 `iec104-tester` 可执行文件（T54 起默认 both 单进程/单端口）：CLI `--mode master|slave|both`；`build_all.py` 只产一个产物，CI/release 用同一 exe 冒烟两种角色；前端抽 `WorkbenchShell` 公共骨架（`MasterPage` 159→151 行、`SlavePage` 103→94 行，布局统一由骨架承担），保留两套角色面板；本机单 exe 实测 master/slave/both |
@@ -508,7 +508,7 @@ graph TD
 | **T94** | 连接医生（P1，0.5~1 人日；✅ 已交付 `d2082bc`） | `POST /api/master/doctor` 分层自检：① TCP connect（报「端口不通/防火墙」）；② STARTDT ACT→CON（t1 内）；③ 数据流观察（N 秒 rx>0 + 自动学习到了哪些 IOA/类型）；④ 结论 + 人话建议（端口错 / 对端不回确认 / 点表 IOA 分区不匹配）。复用 T92 取证逻辑（S 帧计数、N(R) 推进、COT 异常——对 simulator4 类对端直接给出「链路通但对端不回确认」结论，附证据计数）。UI（Carbon/PF）连接面板「诊断」按钮 → 逐层结果行（红绿 + 建议）；诊断结论可附进测试报告。验收：对 simulator4（N(R) 恒 0）给出明确对端不确认结论；对本仓子站四层全绿 |
 
 > **累计统计**：T01~T49、T51~T99 **全部完成**（T91 并入 T93；T95~T97=`18cc6a2`、T98/T99=`5a662c7`、发版=`951d5c9`，2026-11-10）；
-> **待办 1**——**T50** 真机复测仍暂缓待装置窗口（SCD 私有映射适配需厂商样本）。
+> **待办 0**——**T50** 已于 2026-11-12 按新口径结案（不再要求真机）；SCD 私有映射适配仍需厂商样本（WP11b 增强项，不设门禁）。
 > v1.10.0 基线：后端 pytest **1711 passed** / 覆盖率 **91.11%**（门禁 91 不变）、前端 133、e2e 61 例（三门禁补桥接页；PF 边框覆盖 0→780 处 0 硬失败）。
 
 ### v1.10.0 任务清单（2026-11-10 用户指定开工）
@@ -523,7 +523,7 @@ graph TD
 
 ### WP 序列：现场工程可用优化（2026-11-11 起，方案见 `docs/optimization_plan_v111.md`）
 
-> 编号改用 `WP` 以免与既有 T01~T99 冲突。T 序列保持「仅 T50 / SCD 私有映射两项外部阻塞」不变。
+> 编号改用 `WP` 以免与既有 T01~T99 冲突。T 序列外部阻塞仅剩「SCD 私有映射」（T50 已按新口径结案）。
 
 | 任务ID | 任务名称 | 交付物 / 验收证据 | 状态 |
 |--------|---------|------------------|------|
@@ -538,7 +538,7 @@ graph TD
 | **WP9** | 旁路真实网卡抓包（P1） | `core/capture/sniffer.py`（Linux AF_PACKET / Windows Npcap；BPF 端口过滤；pcap 复用既有写入导入链路）；4 端点（§2.14b）+ 抓包页卡片；权限不足诚实降级。 | ✅ 已实现（v1.11 开发中），真网卡端到端受权限约束 |
 | **WP10** | 点表在线编辑 + 服务化（P1） | `POST /api/points/upsert` / `DELETE /api/points/delete`（§2.4i，**不重置设计基准**）+ 前端编辑对话框；`Dockerfile`（多阶段）/`docker-compose.yml`/`deploy/iec104-tester.service`/`deploy/install-service.ps1`/`docs/deploy.md`；CLI 工具纳入 exe 随包。 | ✅ 已实现（v1.11 开发中） |
 | **WP3** | 文件传输完工 + T50 按新口径验收（P0） | `core/protocol/file_semantics.py`（ed1/ed2/project 语义档位）+ `FileTransferSlave` 多节分包（逐节 CHS）+ `FileTransferMaster.start_upload()` 上传方向 + `POST /api/master/file {action:"upload"}`；5 项开放项按本仓真实 TCP 互测 + lib60870-C/.NET/otfabric 交叉证据结案（`docs/file_transfer_open_items.md`）。 | ✅ 已实现（2026-11-12 按新口径结案） |
-| WP11 | 标准合规收口（62351 / 冗余组 / 自动对时 / SCD 私有映射） | 见 `docs/optimization_plan_v111.md` §4 | ⏳ 待开工（B=1，标准原文 + 厂商样本） |
+| WP11 | 标准合规收口（62351 / 冗余组 / 自动对时 / SCD 私有映射） | 见 `docs/optimization_plan_v111.md` §4；11a 已交付、11b 增强项不设门禁（见 `PROJECT.md` v1.11 WP11） | ✅ 11a 已交付（2026-11-12）；11b 不设门禁 |
 
 **WP1 验收实测（2026-11-11）**：`tests/test_asdu_address_config.py` 45 例 + `tests/test_tcp_bridge.py` 新增 2 例全绿；默认 2/3/2 下既有黄金帧逐字节不变；全量后端 **1770 passed / 覆盖率 91.25%**（门禁 91）、前端 typecheck + 133 单测、Playwright **61 e2e** 全绿；ruff 全绿。
 
