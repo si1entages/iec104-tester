@@ -70,8 +70,9 @@ SCQ_REQUEST_DIRECTORY = 5
 #: F_LS_NA_1 的 CHS = 本节所有段数据的**算术和 mod 256**。
 #: 依据（两个互相独立的字节级实现一致）：lib60870-C ``file_server.c::calculateChecksum``
 #: （``checksum += data[i]``，uint8 溢出即 mod 256）与 go-iecp5 ``docs/filetransfer.md``
-#: （「该节所有段八位组的算术和 mod 256」）。**非标准原文**，故接收侧校验不通过时
-#: 仅记告警、不丢弃数据（见 ``FileTransferManager.handle_last_section``）。
+#: （「该节所有段八位组的算术和 mod 256」）。**非标准原文**，故下载方向接收侧校验不通过时
+#: 仅记告警、不丢弃数据（见 ``FileTransferManager.handle_last_section``）；上传方向接收侧
+#: （子站）严格拒绝：回否定 ``F_AF`` 且不落盘（见 ``FileTransferSlave.handle_incoming_last_section``）。
 CHECKSUM_MODULUS = 256
 
 
@@ -109,6 +110,40 @@ class FileTransferDirection(enum.Enum):
 
 
 @dataclass
+class SectionRecord:
+    """接收侧单节记录：逐节数据 + 逐节校验结果（多节累积的最小单元）.
+
+    ``announced`` 为真表示该节由 F_SR_NA_1 宣告，此时 ``declared_length`` 可信；
+    未宣告的节（lib60870 用新节号发文件结束标记、上传方向不带 F_SR）按隐式节处理，
+    只累积数据、不做长度核对。
+    """
+
+    name: int
+    declared_length: int = 0
+    announced: bool = False
+    data: bytearray = field(default_factory=bytearray)
+    segment_count: int = 0
+    lsq: int = 0
+    chs_received: int | None = None
+    chs_expected: int | None = None
+    complete: bool = False
+
+    @property
+    def length_ok(self) -> bool | None:
+        """节长是否与 F_SR 声明一致；未宣告或未声明长度时返回 None（不判定）."""
+        if not self.announced or self.declared_length <= 0:
+            return None
+        return len(self.data) == self.declared_length
+
+    @property
+    def chs_ok(self) -> bool | None:
+        """CHS 是否与本节实收数据一致；本节未做过校验时返回 None."""
+        if self.chs_expected is None:
+            return None
+        return self.chs_received == self.chs_expected
+
+
+@dataclass
 class FileTransferContext:
     """文件传输上下文."""
     file_name: int = 0
@@ -123,7 +158,8 @@ class FileTransferContext:
     state: FileTransferState = FileTransferState.IDLE
     start_time: float = 0.0
     data: bytearray = field(default_factory=bytearray)
-    sections: dict[int, bytearray] = field(default_factory=dict)
+    #: 接收侧逐节记录（节号 → ``SectionRecord``，按到达顺序插入）
+    sections: dict[int, SectionRecord] = field(default_factory=dict)
     timeout: float = 30.0  # 超时时间（秒）
 
     @property
@@ -162,8 +198,6 @@ class FileTransferManager:
         self._on_send_asdu: Callable[[bytes], None] | None = None
         self._on_file_received: Callable[[int, bytes], None] | None = None
         self._on_error: Callable[[str], None] | None = None
-        # 当前节数据（逐节 CHS 校验用；与跨节累积的 _context.data 分开）
-        self._section_data = bytearray()
 
     @property
     def context(self) -> FileTransferContext:
@@ -184,6 +218,20 @@ class FileTransferManager:
         self._on_file_received = on_file_received
         self._on_error = on_error
 
+    def _section(self, name: int) -> SectionRecord:
+        """取（或隐式创建）指定节号的接收记录."""
+        rec = self._context.sections.get(name)
+        if rec is None:
+            rec = SectionRecord(name=name)
+            self._context.sections[name] = rec
+        return rec
+
+    def _report_anomaly(self, message: str) -> None:
+        """记录校验异常：告警 + ``on_error`` 通知，**不中止传输、不丢弃数据**."""
+        logger.warning(message)
+        if self._on_error:
+            self._on_error(message)
+
     def handle_file_ready(self, data: FileReady) -> None:
         """处理文件准备就绪 (F_FR_NA_1).
 
@@ -198,7 +246,7 @@ class FileTransferManager:
         self._context.file_length = data.file_length
         # 新传输边界：清空上一轮残留（D2）
         self._context.data.clear()
-        self._section_data.clear()
+        self._context.sections.clear()
         self._context.segment_number = 0
         self._context.lsq = 0
         self._context.state = FileTransferState.FILE_READY
@@ -227,16 +275,34 @@ class FileTransferManager:
             return
         self._context.section_name = data.section_name
         self._context.section_length = data.section_length
-        self._section_data.clear()
+        rec = self._section(data.section_name)
+        rec.announced = True
+        rec.declared_length = data.section_length
+        rec.data.clear()
+        rec.segment_count = 0
+        rec.complete = False
+        rec.lsq = 0
+        rec.chs_received = rec.chs_expected = None
         self._context.state = FileTransferState.SECTION_READY
 
     def handle_file_segment(self, data: FileSegment) -> None:
-        """处理段 (F_SG_NA_1)."""
-        # F_SG_NA_1 信息体 = NOF(2)+NOS(1)+LOS(1)+数据，无段号字段 → 只做段计数
+        """处理段 (F_SG_NA_1)：按段内节号路由到对应节记录，并累积到文件缓冲.
+
+        F_SG_NA_1 信息体 = NOF(2)+NOS(1)+LOS(1)+数据，无段号字段 → 只做段计数。
+        段内 NOS 是节的唯一归属依据：多节传输时每节各有一份缓冲，逐节 CHS 才对得上。
+        """
+        if (self._context.file_name and data.file_name
+                and data.file_name != self._context.file_name):
+            self._report_anomaly(
+                f"段属于文件 {data.file_name}，与当前传输文件 "
+                f"{self._context.file_name} 不符，已忽略（不并入本文件）")
+            return
         logger.debug(f"File Segment: name={data.file_name} section={data.section_name} len={len(data.data)}")
+        rec = self._section(data.section_name)
+        rec.data.extend(data.data)
+        rec.segment_count += 1
         self._context.segment_number += 1
         self._context.data.extend(data.data)
-        self._section_data.extend(data.data)
         self._context.state = FileTransferState.TRANSFERRING
 
     def handle_last_section(self, data: LastSection) -> None:
@@ -246,39 +312,45 @@ class FileTransferManager:
         ``LastSection.lsq``/``.chs`` 与标准八位组一一对应。
 
         - LSQ = 1/2（``FILE_TRANSFER_*``）→ **整个文件传输结束** → COMPLETED 并回调；
-        - LSQ = 3/4（``SECTION_TRANSFER_*``）→ 仅本节结束、文件未结束。
-          本管理器未实现真正的多节累积与逐节校验，故仅记录并保留日志；
+        - LSQ = 3/4（``SECTION_TRANSFER_*``）→ 仅本节结束、文件未结束，本节记为完成；
         - LSQ = 0（``NOT_USED``）→ 不判定结束（目录传输的结束标记即用此值）；
         - 其它取值 → 超出 0-4 定义域，记告警（真机对端非标 / 字段错位）。
+
+        逐节校验按 F_LS 内 NOS 定位本节记录：CHS = 本节实收数据的算术和 mod 256，
+        并核对 F_SR 声明的节长；文件结束时再核对 F_FR 声明的文件长与已宣告未收齐的节。
+        校验不通过一律**记告警 + on_error 通知，不中止、不丢弃数据**（CHS 算法非标准
+        原文，见模块顶部 ``CHECKSUM_MODULUS`` 说明）。
         """
         lsq = data.lsq
         logger.info(
             f"Last Section: name={data.file_name} section={data.section_name} "
             f"LSQ={lsq}({_LSQ_NAMES.get(lsq, '未定义')}) CHS={data.chs}"
         )
-        # 末帧可能用一个新的“文件结束节号”（lib60870 用 section=3），
-        # 此时没有本节段数据，CHS 不应按上一节数据校验。
-        same_section = bool(self._section_data) and (
-            not self._context.section_name
-            or data.section_name == self._context.section_name
-        )
         self._context.lsq = lsq
         self._context.section_name = data.section_name
         self._context.state = FileTransferState.LAST_SECTION
 
-        # CHS 接收侧校验：算法为「该节所有段八位组的算术和 mod 256」（非标准原文，
-        # 见模块顶部说明与 docs/file_transfer_fls.md §4.1）。LSQ=0（目录结束标记）
-        # 与超出定义域的取值不校验。校验不通过 → **记告警，不丢弃**已收数据。
-        if (lsq in LSQ_FILE_COMPLETE or lsq in LSQ_SECTION_COMPLETE) and same_section:
-            expected = section_checksum(bytes(self._section_data))
-            if data.chs != expected:
-                logger.warning(
-                    f"F_LS_NA_1 CHS mismatch: received={data.chs:#04x} "
-                    f"calculated={expected:#04x} (checksum=sum(section octets) mod 256; "
-                    "warning only, data NOT dropped)"
-                )
+        if lsq in LSQ_FILE_COMPLETE or lsq in LSQ_SECTION_COMPLETE:
+            rec = self._section(data.section_name)
+            rec.complete = True
+            rec.lsq = lsq
+            # 本节无实收数据时不校验 CHS：末帧可能用一个新的"文件结束节号"
+            # （lib60870 用 section=3），此时没有本节段数据，CHS 不应按上一节数据校验。
+            if rec.data:
+                rec.chs_received = data.chs
+                rec.chs_expected = section_checksum(bytes(rec.data))
+                if rec.chs_received != rec.chs_expected:
+                    self._report_anomaly(
+                        f"F_LS_NA_1 CHS mismatch: received={data.chs:#04x} "
+                        f"calculated={rec.chs_expected:#04x} (checksum=sum(section octets) mod 256; "
+                        "warning only, data NOT dropped)")
+            if rec.length_ok is False:
+                self._report_anomaly(
+                    f"节 {rec.name} 长度不符：F_SR 声明 {rec.declared_length} 字节，"
+                    f"实收 {len(rec.data)} 字节（数据未丢弃）")
 
         if lsq in LSQ_FILE_COMPLETE:
+            self._check_file_complete()
             self._context.state = FileTransferState.COMPLETED
             if self._on_file_received:
                 self._on_file_received(self._context.file_name, bytes(self._context.data))
@@ -288,6 +360,26 @@ class FileTransferManager:
             )
         elif lsq != LSQ_NOT_USED:
             logger.warning(f"F_LS_NA_1 LSQ={lsq} 不在标准定义域 0-4 内（非标对端？）")
+
+    def _check_file_complete(self) -> None:
+        """文件结束时的整体核对：声明长度 + 已宣告但未收齐的节（只记录，不中止）."""
+        declared = self._context.file_length
+        received = len(self._context.data)
+        if declared and received != declared:
+            self._report_anomaly(
+                f"文件长度不符：F_FR 声明 {declared} 字节，实收 {received} 字节（数据未丢弃）")
+        missing = [rec.name for rec in self._context.sections.values()
+                   if rec.announced and not rec.complete]
+        if missing:
+            self._report_anomaly(
+                f"文件已结束但以下已宣告的节未收到 F_LS：{missing}（数据未丢弃）")
+
+    def _rebuild_data_from_completed(self) -> None:
+        """按节记录重建文件缓冲，只保留已收齐的节（去激活节后丢弃半节数据用）."""
+        self._context.data = bytearray()
+        for rec in self._context.sections.values():
+            if rec.complete:
+                self._context.data.extend(rec.data)
 
     def handle_directory_entry(self, data: DirectoryEntry) -> None:
         """处理目录条目 (F_DR_TA_1)."""
@@ -318,6 +410,7 @@ class FileTransferMaster(FileTransferManager):
     4. 发送节请求 (F_SC_NA_1, SCQ=6)
     5. 接收段 (F_SG_NA_1) 与 F_LS_NA_1
     6. 按 LSQ 回 F_AF_NA_1：LSQ=1/2 → 肯定文件，LSQ=3/4 → 肯定节
+    7. 去激活：``deactivate_file`` / ``deactivate_section``（SCQ=3/7 + COT=DEACT）
     """
 
     def __init__(self, common_addr: int = 1):
@@ -370,6 +463,41 @@ class FileTransferMaster(FileTransferManager):
         if self._on_send_asdu:
             self._on_send_asdu(asdu_data)
         logger.info(f"File ACK sent: qualifier={qualifier}")
+
+    # ── 去激活（SCQ=3/7 + COT=DEACT）──────────────────────────────
+
+    def deactivate_file(self, ioa: int, file_name: int | None = None) -> None:
+        """去激活文件：发 F_SC(SCQ=3, COT=DEACT) 中止整次传输，并复位本地上下文."""
+        from .asdu import ASDUBuilder
+        from .types import COT
+
+        name = self._context.file_name if file_name is None else file_name
+        if self._on_send_asdu:
+            self._on_send_asdu(ASDUBuilder.build_call_directory(
+                self._common_addr, ioa, name,
+                qualifier=SCQ_DEACTIVATE_FILE, cot=COT.DEACT))
+        self._context.reset()
+        logger.info(f"File deactivated: file_name={name}")
+
+    def deactivate_section(self, ioa: int, file_name: int | None = None,
+                           section_name: int | None = None) -> None:
+        """去激活节：发 F_SC(SCQ=7, COT=DEACT) 中止当前节，丢弃该节已收的半节数据.
+
+        文件与其它已收齐的节保留，主站可重新请求该节（SCQ=6）。
+        """
+        from .asdu import ASDUBuilder
+        from .types import COT
+
+        name = self._context.file_name if file_name is None else file_name
+        section = self._context.section_name if section_name is None else section_name
+        if self._on_send_asdu:
+            self._on_send_asdu(ASDUBuilder.build_call_directory(
+                self._common_addr, ioa, name, section,
+                qualifier=SCQ_DEACTIVATE_SECTION, cot=COT.DEACT))
+        self._context.sections.pop(section, None)
+        self._rebuild_data_from_completed()
+        self._context.state = FileTransferState.SECTION_READY
+        logger.info(f"Section deactivated: file_name={name} section={section}")
 
     # ── WP3c：上传方向（主站 → 子站）────────────────────────────────
 
@@ -436,6 +564,7 @@ class FileTransferSlave(FileTransferManager):
     6. 发送段 (F_SG_NA_1)
     7. 发送最后的节 (F_LS_NA_1)
     8. 等待确认 (F_AF_NA_1)
+    9. 处理去激活 (SCQ=3/7)：中止并复位，不回确认帧
     """
 
     def __init__(self, common_addr: int = 1, *,
@@ -465,6 +594,13 @@ class FileTransferSlave(FileTransferManager):
         self._section_index: int = 0
         self._ioa: int = 0  # 记录本次传输的 IOA，供后续节主动上送
         self._awaiting_section_ack: bool = False
+        # 上传方向接收态：已收到主站发来的 F_SG（供 slave_response 区分收发方向）
+        self._upload_receiving: bool = False
+
+    @property
+    def upload_receiving(self) -> bool:
+        """是否正处于上传方向接收态（已收到主站发来的段）."""
+        return self._upload_receiving
 
     def set_file_data(self, file_name: int, data: bytes) -> None:
         """设置文件数据."""
@@ -497,6 +633,7 @@ class FileTransferSlave(FileTransferManager):
             self._ioa = ioa
             self._section_index = 0
             self._awaiting_section_ack = False
+            self._upload_receiving = False
             self._sections = self._split_sections(bytes(file_data))
 
             if qualifier == SCQ_SELECT_FILE:
@@ -520,14 +657,42 @@ class FileTransferSlave(FileTransferManager):
                 logger.info(f"File deleted on request (SCQ=4): file_name={file_name}")
             self._send_ack(ioa, qualifier=AFQ_POS_ACK_FILE)
         elif qualifier in (SCQ_DEACTIVATE_FILE, SCQ_DEACTIVATE_SECTION):
-            # 去激活：多节/去激活流程未实现（开放项，见 docs §4.5/4.6），仅记录
-            logger.info(f"Deactivate request (SCQ={qualifier}) noted, no-op (flow not implemented)")
+            self._handle_deactivate(file_name, qualifier)
         elif qualifier == SCQ_REQUEST_SECTION:
-            # 请求节：发送该节全部 F_SG，并以 F_LS 结束（当前实现单节）。
-            # 标准/第三方流程：主站收到 F_SR 后必须发 SCQ=6，否则从站不发数据。
+            # 请求节：发送**当前节**全部 F_SG，并以 F_LS 结束本节（多节时由
+            # _section_index 决定是哪一节）。标准/第三方流程：主站收到 F_SR 后
+            # 必须发 SCQ=6，否则从站不发数据。
             self._send_segments(ioa)
         else:
             logger.warning(f"Unsupported file request qualifier: {qualifier}")
+
+    def _handle_deactivate(self, file_name: int, qualifier: int) -> None:
+        """处理去激活（SCQ=3 文件 / SCQ=7 节）：真正中止并复位，不再是 no-op.
+
+        - 去激活文件：整次传输作废，回到 IDLE；文件缓存保留，可重新选择/请求。
+        - 去激活节：仅中止当前节，文件与节列表保留，主站可重新请求该节（SCQ=6）；
+          上传接收方向则丢弃该节已收的半节数据。
+
+        **不回任何确认帧**：去激活确认的语义无标准原文支撑，按"不推断"原则不发
+        （见 docs/file_transfer_fls.md §4.5）。
+        """
+        if qualifier == SCQ_DEACTIVATE_FILE:
+            self._context.reset()
+            self._sections.clear()
+            self._section_index = 0
+            self._awaiting_section_ack = False
+            self._upload_receiving = False
+            self._ioa = 0
+            logger.info(f"File deactivated (SCQ=3): file_name={file_name}，传输已中止并复位")
+            return
+        if self._upload_receiving:
+            self._context.sections.pop(self._context.section_name, None)
+            self._rebuild_data_from_completed()
+        self._awaiting_section_ack = False
+        self._context.state = FileTransferState.SECTION_READY
+        logger.info(
+            f"Section deactivated (SCQ=7): file_name={file_name} "
+            f"section={self._context.section_name}，本节已中止，可重新请求")
 
     def _send_file_ready(self, ioa: int) -> None:
         """发送文件准备就绪."""
@@ -659,6 +824,11 @@ class FileTransferSlave(FileTransferManager):
     def handle_ack(self, ioa: int, data: AckFileSection) -> None:
         """处理 F_AF 确认：肯定节 → 主动推下一节；肯定文件 → 完成."""
         logger.info(f"ACK received: file_name={data.file_name} section={data.section_name} qualifier={data.qualifier}")
+        if not self._awaiting_section_ack:
+            # 本节尚未发完（尚未发 F_LS）或已被去激活：此时的确认属滞后帧，
+            # 据此推进会向已中止的传输继续推节。
+            logger.warning(f"忽略未在等待的 F_AF：qualifier={data.qualifier}")
+            return
         if data.qualifier == AFQ_POS_ACK_SECTION:
             # 仅本节被确认：多节时推进到下一节，重新发 F_SR 驱动主站请求
             if self._section_index < len(self._sections) - 1:
@@ -680,20 +850,57 @@ class FileTransferSlave(FileTransferManager):
         """接收主站发来的段并累积（上传方向）."""
         self._context.file_name = data.file_name
         self._context.section_name = data.section_name
+        rec = self._section(data.section_name)
+        rec.data.extend(data.data)
+        rec.segment_count += 1
+        self._context.segment_number += 1
         self._context.data.extend(data.data)
-        self._section_data.extend(data.data)
         self._context.state = FileTransferState.TRANSFERRING
+        self._upload_receiving = True
 
-    def handle_incoming_last_section(self, ioa: int, data: LastSection) -> bytes:
-        """接收主站发来的 F_LS：校验 CHS、落盘、回 F_AF(肯定/否定文件).
+    def handle_incoming_last_section(self, ioa: int, data: LastSection) -> bytes | None:
+        """接收主站发来的 F_LS：逐节严格校验 CHS，回 F_AF（节/文件）.
 
-        Returns: 要回送的 F_AF ASDU 字节（由 slave_response 发出）。
+        上传方向沿用严格口径：CHS 不符即否定确认、不落盘（与下载方向"告警不丢弃"
+        相反，见 docs/file_transfer_fls.md §4.1）。LSQ=3/4 → 仅本节结束，回
+        F_AF(肯定/否定节) 并继续等下一节；LSQ=1/2 → 文件结束，回 F_AF(肯定/否定
+        文件)，通过才落盘。
+
+        Returns: 要回送的 F_AF ASDU 字节（由 slave_response 发出）；LSQ 非结束
+            语义（0 或超定义域）时返回 None，不回帧。
         """
         from .asdu import ASDUBuilder
 
-        expected = section_checksum(bytes(self._section_data))
+        lsq = data.lsq
+        if lsq not in LSQ_FILE_COMPLETE and lsq not in LSQ_SECTION_COMPLETE:
+            logger.warning(f"上传方向收到非结束语义 F_LS：LSQ={lsq}，不回帧")
+            return None
+
+        rec = self._section(data.section_name)
+        expected = section_checksum(bytes(rec.data))
         ok = data.chs == expected
+        rec.chs_received = data.chs
+        rec.chs_expected = expected
+        rec.lsq = lsq
+
+        if lsq in LSQ_SECTION_COMPLETE:
+            if ok:
+                rec.complete = True
+                logger.info(
+                    f"Upload section received: name={data.file_name} "
+                    f"section={rec.name} size={len(rec.data)}")
+            else:
+                self._context.state = FileTransferState.ERROR
+                self._upload_receiving = False
+                logger.warning(
+                    f"Upload section CHS mismatch: received={data.chs:#04x} "
+                    f"expected={expected:#04x}; transfer aborted")
+            return ASDUBuilder.build_ack_file_section(
+                self._common_addr, ioa, data.file_name, data.section_name,
+                AFQ_POS_ACK_SECTION if ok else AFQ_NEG_ACK_SECTION)
+
         if ok:
+            rec.complete = True
             payload = bytes(self._context.data)
             self._file_data[data.file_name] = payload
             self._context.file_length = len(payload)
@@ -704,9 +911,10 @@ class FileTransferSlave(FileTransferManager):
             logger.warning(
                 f"Upload CHS mismatch: received={data.chs:#04x} expected={expected:#04x}; "
                 "file rejected")
-        afq = AFQ_POS_ACK_FILE if ok else AFQ_NEG_ACK_FILE
+        self._upload_receiving = False
         return ASDUBuilder.build_ack_file_section(
-            self._common_addr, ioa, data.file_name, data.section_name, afq)
+            self._common_addr, ioa, data.file_name, data.section_name,
+            AFQ_POS_ACK_FILE if ok else AFQ_NEG_ACK_FILE)
 
     def _send_directory(self, ioa: int) -> None:
         """发送目录."""

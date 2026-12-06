@@ -229,6 +229,7 @@ CommissioningItem:    session_id, ioa, name, point_type,
 > - **主站上传方向（WP3c）** `FileTransferMaster.start_upload()` + `POST /api/master/file {action:"upload", data:hex}`：主站发段/F_LS，子站校验 CHS 落盘回 F_AF；真实 TCP 560B 上传 + 肯定确认 + COMPLETED；CHS 篡改回否定且不落盘。
 > - **5 项开放项按新口径结案**：`docs/file_transfer_open_items.md` 结论回填表以 lib60870-C / lib60870.NET / otfabric 5 栈 + 本仓互测交叉证据逐项判定，不再挂「真机待复测」。
 > - 门禁：**2093 passed / 覆盖率 91.26%**、前端 162 单测、i18n 0、Playwright 63 e2e、ruff 全绿；契约 §2.2 `/api/master/file` 扩展 + `configs/master_config.yaml` 加 `file_transfer` 节。
+> - **接收侧逐节状态 + 去激活（2026-12-06 补实现）**：`FileTransferContext.sections` 改为逐节记录（`SectionRecord`），段按段内 NOS 路由，逐节校验 CHS/节长，文件结束核对文件长与缺节，异常只记录不中止；上传方向接收侧逐节严格校验并逐节回 `F_AF`。去激活落地：子站收到 SCQ=3/7 真正中止复位（替换 no-op，路由接受 `COT=DEACT`），主站新增 `deactivate_file/deactivate_section`；收到 LSQ=2/4 仍不自动补发。新增 16 例（`tests/test_file_transfer_deact.py`、`TestReceiverSectionState`、`TestUploadReceiverMultiSection`）。
 
 ---
 

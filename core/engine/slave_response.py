@@ -30,7 +30,11 @@ from typing import TYPE_CHECKING, Any
 
 from ..data.point_table import YxType
 from ..protocol.asdu import ASDU, ASDUBuilder, InformationObject
-from ..protocol.file_transfer import FileTransferState
+from ..protocol.file_transfer import (
+    SCQ_DEACTIVATE_FILE,
+    SCQ_DEACTIVATE_SECTION,
+    FileTransferState,
+)
 from ..protocol.types import (
     COT,
     AckFileSection,
@@ -656,15 +660,15 @@ class SlaveResponseBuilder:
 
         obj = asdu.objects[0]
 
-        # 召唤目录
-        if type_id == TypeID.F_SC_NA_1 and cot in (COT.ACT, COT.FILE):
+        # 召唤目录 / 选择文件 / 去激活（去激活可走 COT=DEACT 或 COT=FILE）
+        if type_id == TypeID.F_SC_NA_1 and cot in (COT.ACT, COT.FILE, COT.DEACT):
             if isinstance(obj.data, CallDirectory):
-                e._file_transfer.handle_file_request(obj.ioa, obj.data.file_name, obj.data.qualifier)
+                self._dispatch_file_command(e, obj, cot)
 
         # 文件选择/召唤/获取
-        elif type_id == TypeID.F_SC_NB_1 and cot in (COT.ACT, COT.FILE):
+        elif type_id == TypeID.F_SC_NB_1 and cot in (COT.ACT, COT.FILE, COT.DEACT):
             if isinstance(obj.data, FileSelectCallGet):
-                e._file_transfer.handle_file_request(obj.ioa, obj.data.file_name, obj.data.qualifier)
+                self._dispatch_file_command(e, obj, cot)
 
         # 文件准备就绪确认
         elif type_id == TypeID.F_FR_NB_1:
@@ -685,7 +689,8 @@ class SlaveResponseBuilder:
         # 由 start_upload 触发，这里按「是否已收到过 F_SG」区分接收态。
         elif type_id == TypeID.F_SG_NA_1:
             if isinstance(obj.data, FileSegment):
-                if e._file_transfer.context.state == FileTransferState.FILE_READY:
+                if (e._file_transfer.context.state == FileTransferState.FILE_READY
+                        or e._file_transfer.upload_receiving):
                     e._file_transfer.handle_incoming_file_segment(obj.data)
                 else:
                     e._file_transfer.handle_file_segment(obj.data)
@@ -693,12 +698,27 @@ class SlaveResponseBuilder:
         # 最后的节/段
         elif type_id == TypeID.F_LS_NA_1:
             if isinstance(obj.data, LastSection):
-                if e._file_transfer.context.state == FileTransferState.TRANSFERRING                         and obj.data.lsq in (1, 2):
-                    # 上传方向：本子站刚收完主站发来的段 → 回 F_AF 落盘
+                uploading = (
+                    e._file_transfer.upload_receiving
+                    or (e._file_transfer.context.state == FileTransferState.TRANSFERRING
+                        and obj.data.lsq in (1, 2))
+                )
+                if uploading:
+                    # 上传方向：本子站收主站发来的段 → 逐节校验后回 F_AF（节/文件）
                     ack = e._file_transfer.handle_incoming_last_section(obj.ioa, obj.data)
-                    e._spawn(e._broadcast_i_frame(ack))
+                    if ack:
+                        e._spawn(e._broadcast_i_frame(ack))
                 else:
                     e._file_transfer.handle_last_section(obj.data)
 
         else:
             logger.debug(f"Unhandled file transfer type: {type_id}")
+
+    @staticmethod
+    def _dispatch_file_command(e, obj, cot) -> None:
+        """分发 F_SC 文件命令：COT=DEACT 只接受去激活 SCQ（3/7），避免误启动传输."""
+        qualifier = obj.data.qualifier
+        if cot == COT.DEACT and qualifier not in (SCQ_DEACTIVATE_FILE, SCQ_DEACTIVATE_SECTION):
+            logger.warning(f"文件命令 COT=DEACT 但 SCQ={qualifier} 非去激活，已忽略")
+            return
+        e._file_transfer.handle_file_request(obj.ioa, obj.data.file_name, qualifier)

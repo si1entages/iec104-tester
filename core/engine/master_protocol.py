@@ -202,6 +202,21 @@ class MasterProtocolHandler:
             raise RuntimeError("Not in running state")
         e._file_transfer.request_file(ioa, file_name)
 
+    async def deactivate_file(self, ioa: int, file_name: int | None = None) -> None:
+        """去激活文件（F_SC_NA_1, COT=DEACT, SCQ=3）：中止整次文件传输."""
+        e = self._engine
+        if not e._state_machine.is_running:
+            raise RuntimeError("Not in running state")
+        e._file_transfer.deactivate_file(ioa, file_name)
+
+    async def deactivate_section(self, ioa: int, file_name: int | None = None,
+                                 section_name: int | None = None) -> None:
+        """去激活节（F_SC_NA_1, COT=DEACT, SCQ=7）：中止当前节，可重新请求."""
+        e = self._engine
+        if not e._state_machine.is_running:
+            raise RuntimeError("Not in running state")
+        e._file_transfer.deactivate_section(ioa, file_name, section_name)
+
     async def send_i_frame_with_data(self, asdu_data: bytes) -> None:
         """发送I帧（内部方法）— 与命令发送共享 k 窗口等待语义."""
         e = self._engine

@@ -24,10 +24,17 @@ from core.engine.master import MasterEngine
 from core.engine.slave import SlaveEngine
 from core.protocol.file_semantics import ED1, ED2, PROJECT, known_nof_values, resolve
 from core.protocol.file_transfer import (
+    AFQ_NEG_ACK_SECTION,
+    AFQ_POS_ACK_FILE,
+    AFQ_POS_ACK_SECTION,
+    LSQ_FILE_TRANSFER_WITHOUT_DEACT,
+    LSQ_SECTION_TRANSFER_WITHOUT_DEACT,
+    FileTransferMaster,
     FileTransferSlave,
     FileTransferState,
     section_checksum,
 )
+from core.protocol.types import FileReady, FileSegment, LastSection, SectionReady
 
 # ── 语义档位（WP3a）───────────────────────────────────────────────────
 
@@ -286,3 +293,184 @@ async def test_upload_chs_mismatch_is_rejected():
         SlaveResponseBuilder._handle_file_transfer = original
         await master.stop()
         await slave.stop()
+
+
+# ── 接收侧逐节状态与校验（下载方向：只记录不中止）──────────────────────
+
+
+def _fr(name: int, length: int) -> FileReady:
+    return FileReady(ioa=0, file_name=name, file_length=length, status=0)
+
+
+def _sr(name: int, section: int, length: int) -> SectionReady:
+    return SectionReady(ioa=0, file_name=name, section_name=section,
+                        section_length=length, status=0)
+
+
+def _sg(name: int, section: int, payload: bytes) -> FileSegment:
+    return FileSegment(ioa=0, file_name=name, section_name=section, data=payload)
+
+
+def _ls(name: int, section: int, lsq: int, chs: int) -> LastSection:
+    return LastSection(ioa=0, file_name=name, section_name=section, lsq=lsq, chs=chs)
+
+
+class TestReceiverSectionState:
+    """接收侧逐节状态 + 逐节校验：异常只记录（告警 + on_error），不中止、不丢数据."""
+
+    FILE = 1
+
+    def _master(self):
+        master = FileTransferMaster(1)
+        received: list[tuple[int, bytes]] = []
+        errors: list[str] = []
+        master.set_callbacks(
+            on_file_received=lambda n, d: received.append((n, d)),
+            on_error=errors.append,
+        )
+        return master, received, errors
+
+    def test_two_sections_recorded_and_delivered(self):
+        master, received, errors = self._master()
+        master.handle_file_ready(_fr(self.FILE, 5))
+        master.handle_section_ready(_sr(self.FILE, 1, 2))
+        master.handle_file_segment(_sg(self.FILE, 1, b"AB"))
+        master.handle_last_section(_ls(self.FILE, 1, LSQ_SECTION_TRANSFER_WITHOUT_DEACT,
+                                       section_checksum(b"AB")))
+        master.handle_section_ready(_sr(self.FILE, 2, 3))
+        master.handle_file_segment(_sg(self.FILE, 2, b"CDE"))
+        master.handle_last_section(_ls(self.FILE, 2, LSQ_FILE_TRANSFER_WITHOUT_DEACT,
+                                       section_checksum(b"CDE")))
+
+        assert master.state is FileTransferState.COMPLETED
+        assert received == [(self.FILE, b"ABCDE")]
+        assert errors == []
+        sections = master.context.sections
+        assert [rec.name for rec in sections.values()] == [1, 2]   # 按到达顺序
+        assert all(rec.complete and rec.chs_ok and rec.length_ok
+                   for rec in sections.values())
+
+    def test_section_length_mismatch_is_recorded_not_aborted(self):
+        master, received, errors = self._master()
+        master.handle_file_ready(_fr(self.FILE, 2))
+        master.handle_section_ready(_sr(self.FILE, 1, 3))          # 声明 3 字节
+        master.handle_file_segment(_sg(self.FILE, 1, b"AB"))       # 实收 2 字节
+        master.handle_last_section(_ls(self.FILE, 1, LSQ_FILE_TRANSFER_WITHOUT_DEACT,
+                                       section_checksum(b"AB")))
+
+        assert master.state is FileTransferState.COMPLETED
+        assert received == [(self.FILE, b"AB")]
+        assert any("节 1 长度不符" in msg for msg in errors)
+        assert master.context.sections[1].length_ok is False
+
+    def test_file_length_mismatch_is_recorded_not_aborted(self):
+        master, received, errors = self._master()
+        master.handle_file_ready(_fr(self.FILE, 10))               # 声明 10 字节
+        master.handle_section_ready(_sr(self.FILE, 1, 2))
+        master.handle_file_segment(_sg(self.FILE, 1, b"AB"))
+        master.handle_last_section(_ls(self.FILE, 1, LSQ_FILE_TRANSFER_WITHOUT_DEACT,
+                                       section_checksum(b"AB")))
+
+        assert master.state is FileTransferState.COMPLETED
+        assert received == [(self.FILE, b"AB")]
+        assert any("文件长度不符" in msg for msg in errors)
+
+    def test_announced_but_unfinished_section_is_recorded(self):
+        master, received, errors = self._master()
+        master.handle_file_ready(_fr(self.FILE, 2))
+        master.handle_section_ready(_sr(self.FILE, 1, 2))
+        master.handle_section_ready(_sr(self.FILE, 2, 2))          # 宣告第 2 节但从不发送
+        master.handle_file_segment(_sg(self.FILE, 1, b"AB"))
+        master.handle_last_section(_ls(self.FILE, 1, LSQ_FILE_TRANSFER_WITHOUT_DEACT,
+                                       section_checksum(b"AB")))
+
+        assert master.state is FileTransferState.COMPLETED
+        assert received == [(self.FILE, b"AB")]
+        assert any("未收到 F_LS" in msg and "2" in msg for msg in errors)
+
+    def test_segment_of_another_file_is_ignored(self):
+        master, received, errors = self._master()
+        master.handle_file_ready(_fr(self.FILE, 2))
+        master.handle_section_ready(_sr(self.FILE, 1, 2))
+        master.handle_file_segment(_sg(99, 1, b"XX"))              # 串文件段
+        master.handle_file_segment(_sg(self.FILE, 1, b"AB"))
+        master.handle_last_section(_ls(self.FILE, 1, LSQ_FILE_TRANSFER_WITHOUT_DEACT,
+                                       section_checksum(b"AB")))
+
+        assert received == [(self.FILE, b"AB")]                    # 未被污染
+        assert any("与当前传输文件" in msg for msg in errors)
+
+    def test_per_section_chs_mismatch_flags_only_that_section(self):
+        master, received, errors = self._master()
+        master.handle_file_ready(_fr(self.FILE, 5))
+        master.handle_section_ready(_sr(self.FILE, 1, 2))
+        master.handle_file_segment(_sg(self.FILE, 1, b"AB"))
+        master.handle_last_section(_ls(self.FILE, 1, LSQ_SECTION_TRANSFER_WITHOUT_DEACT,
+                                       0x00))                      # 第 1 节 CHS 错
+        master.handle_section_ready(_sr(self.FILE, 2, 3))
+        master.handle_file_segment(_sg(self.FILE, 2, b"CDE"))
+        master.handle_last_section(_ls(self.FILE, 2, LSQ_FILE_TRANSFER_WITHOUT_DEACT,
+                                       section_checksum(b"CDE")))
+
+        assert received == [(self.FILE, b"ABCDE")]
+        assert len([m for m in errors if "CHS mismatch" in m]) == 1
+        assert master.context.sections[1].chs_ok is False
+        assert master.context.sections[2].chs_ok is True
+
+    def test_implicit_section_without_section_ready_is_not_an_anomaly(self):
+        master, received, errors = self._master()
+        master.handle_file_ready(_fr(self.FILE, 2))
+        master.handle_file_segment(_sg(self.FILE, 1, b"AB"))       # 无 F_SR 的隐式节
+        master.handle_last_section(_ls(self.FILE, 1, LSQ_FILE_TRANSFER_WITHOUT_DEACT,
+                                       section_checksum(b"AB")))
+
+        assert received == [(self.FILE, b"AB")]
+        assert errors == []
+        rec = master.context.sections[1]
+        assert rec.announced is False and rec.length_ok is None
+
+
+# ── 上传方向接收侧（子站）：逐节严格校验 + 逐节 F_AF ───────────────────
+
+
+class TestUploadReceiverMultiSection:
+    FILE = 7
+
+    @staticmethod
+    def _afq(ack: bytes | None) -> int | None:
+        from core.protocol.asdu import ASDU
+
+        return None if ack is None else ASDU.decode(ack).objects[0].data.qualifier
+
+    def test_two_sections_acked_then_persisted(self):
+        slave = FileTransferSlave(1)
+        slave.handle_incoming_file_segment(_sg(self.FILE, 1, b"AB"))
+        ack1 = slave.handle_incoming_last_section(
+            0, _ls(self.FILE, 1, LSQ_SECTION_TRANSFER_WITHOUT_DEACT, section_checksum(b"AB")))
+        assert self._afq(ack1) == AFQ_POS_ACK_SECTION
+        assert self.FILE not in slave._file_data          # 文件未结束，不落盘
+        assert slave.upload_receiving
+
+        slave.handle_incoming_file_segment(_sg(self.FILE, 2, b"CDE"))
+        ack2 = slave.handle_incoming_last_section(
+            0, _ls(self.FILE, 2, LSQ_FILE_TRANSFER_WITHOUT_DEACT, section_checksum(b"CDE")))
+        assert self._afq(ack2) == AFQ_POS_ACK_FILE
+        assert slave._file_data[self.FILE] == b"ABCDE"
+        assert slave.state is FileTransferState.COMPLETED
+        assert not slave.upload_receiving
+
+    def test_section_chs_mismatch_is_rejected(self):
+        slave = FileTransferSlave(1)
+        slave.handle_incoming_file_segment(_sg(self.FILE, 1, b"AB"))
+        ack = slave.handle_incoming_last_section(
+            0, _ls(self.FILE, 1, LSQ_SECTION_TRANSFER_WITHOUT_DEACT, 0x00))
+
+        assert self._afq(ack) == AFQ_NEG_ACK_SECTION
+        assert slave.state is FileTransferState.ERROR
+        assert self.FILE not in slave._file_data
+        assert not slave.upload_receiving
+
+    def test_non_terminal_lsq_returns_no_frame(self):
+        slave = FileTransferSlave(1)
+        slave.handle_incoming_file_segment(_sg(self.FILE, 1, b"AB"))
+        assert slave.handle_incoming_last_section(0, _ls(self.FILE, 1, 0, 0)) is None

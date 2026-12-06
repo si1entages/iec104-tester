@@ -688,6 +688,15 @@ class MasterEngine(EngineBase):
         self._file_transfer.start_upload(ioa, file_name, data,
                                          segment_size=segment_size)
 
+    async def deactivate_file(self, ioa: int, file_name: int | None = None) -> None:
+        """去激活文件（F_SC_NA_1, COT=DEACT, SCQ=3）：中止整次文件传输."""
+        await self._protocol.deactivate_file(ioa, file_name)
+
+    async def deactivate_section(self, ioa: int, file_name: int | None = None,
+                                 section_name: int | None = None) -> None:
+        """去激活节（F_SC_NA_1, COT=DEACT, SCQ=7）：中止当前节，可重新请求."""
+        await self._protocol.deactivate_section(ioa, file_name, section_name)
+
     @property
     def file_semantics(self):
         """当前生效的文件传输语义档位（WP3a，只读）."""

@@ -117,21 +117,22 @@ COT=13/SCQ=5 无回帧（与 C 轮一致）、COT=5/SCQ=0 与 COT=5/SCQ=5 均回
 
 | 项 | 内容 |
 |----|------|
-| 当前实现 | 接收侧只按 LSQ 判定完成，不发送去激活（DEACT）；LSQ=1/3 视为无 DEACT |
+| 当前实现 | 接收侧只按 LSQ 判定完成，**不自动**补发去激活（DEACT）；LSQ=1/3 视为无 DEACT。主站可显式去激活（`F_SC_NA_1` SCQ=3/7 + `COT=DEACT(8)`），子站收到后真正中止并复位，不回确认帧 |
 | 风险 | 部分装置在 LSQ=2/4 后等待主站去激活，否则不释放文件句柄/不再响应后续请求 |
 | 验证步骤 | 请求一个**整文件**（LSQ 预期=2）或**本节最后**（LSQ=4）的传输；观察装置在 LSQ 回帧后的行为：是否等待 COT=8（DEACT）？后续再发目录是否仍响应？ |
 | 判定标准 | 「不发送 DEACT 也能继续对话」= 当前实现可接受；否则需补发 DEACT 流程 |
-| 代码位置 | `core/protocol/file_transfer.py::handle_last_section`；`MasterEngine` 文件状态机 |
+| 代码位置 | `core/protocol/file_transfer.py::handle_last_section`；`FileTransferMaster.deactivate_file/deactivate_section`；`FileTransferSlave._handle_deactivate` |
 
 **观察记录**：lib60870-C v2.4.1；实测节结束 `F_LS LSQ=3`、文件结束 `F_LS LSQ=1`（未出现 2/4）；
 主站回 `F_AF POS_ACK_SECTION(3)` 后，装置继续下一节并最终结束；**未观察到等待 COT=8 DEACT**。
 **结论**：该实现不要求 DEACT；当前实现不补发 DEACT 可继续对话（针对 lib60870）。按新口径以注入钩子 + 多实现交叉证据覆盖 LSQ=2/4，不再等真机。
+2026-12-06 补实现：主站去激活 API 与子站中止复位已落地（`tests/test_file_transfer_deact.py`），收到 LSQ=2/4 时仍不自动补发。
 
 ## 4. 多节流程（真正的多节累积/逐节校验）
 
 | 项 | 内容 |
 |----|------|
-| 当前实现 | 管理器把整个文件按**单节**发送；多节累积/逐节校验未实现 |
+| 当前实现 | 接收侧按段内节号逐节累积并逐节校验（CHS + F_SR 声明节长），文件结束时核对 F_FR 文件长与已宣告未收齐的节；异常只记录（告警 + `on_error`）不中止。发送侧按语义档位 `section_size` 分节上送 |
 | 风险 | 大文件（LOF 超过单节上限）的真实装置会分多节发送 `F_SR`/`F_SG`，当前实现无法完整接收/校验 |
 | 验证步骤 | 请求大文件（如故障录波，LOF 较大）；观察 `F_SR`(121) 的 NOS 序列、`F_SG`(125) 的 LOS 长度、`F_LS`(123) 的 LSQ 序列与 CHS |
 | 判定标准 | 若装置只发单节 → 当前实现可用；若多节 → 记录节数/每节长度/LSQ 组合，作为实现需求 |
@@ -142,7 +143,7 @@ LSQ 序列：节1=3(CHS=184) → 节2=3(CHS=72) → 文件结束节3 LSQ=1(CHS=0
 **结论（已修复）**：多节真实存在；主站现已自动执行
 「F_SR → SCQ=6 → F_SG… → F_LS → F_AF(1/3)」，并按**本节**数据校验 CHS；
 第三方 800B 文件默认代码复测 `File received: name=1 size=800`、无 CHS 告警。
-从站侧仍按单节发送（多节分包未实现，非本次清单项）。
+从站侧多节分包已实现（WP3b）；接收侧逐节记录与校验见 `tests/test_file_transfer_multisection.py::TestReceiverSectionState`。
 
 ## 5. FRQ/SRQ 显示表（否定标志的位语义）
 
@@ -184,7 +185,7 @@ SRQ 可按同源处理，否定节场景已由注入钩子 + 本仓互测覆盖�
 |------|----------|------|------|------|----------------|
 | 2026-11-07→12 | lib60870-C v2.4.1 + lib60870.NET + otfabric 5 栈 | **1 NOF** | 正选 NOF=1 → F_FR len=800 status=0；负选 NOF=9 → len=0 status=0x80；otfabric 目录/上传向量 25 配对全通过 | Ed.2 枚举（1=TRANSPARENT_FILE）；NOF 必须匹配提供者。已做成 `nof_enum` 显式档位 | ✅ 已改（语义档位） |
 | 2026-11-07→12 | 同上 | **2 SCQ / 目录组合** | lib60870-C 无目录处理器；lib60870.NET 充分必要条件 `COT=REQUEST(5)`、SCQ 无关；otfabric 目录口径 `F_SC SCQ=0 COT=5 → F_DR_TA_1 + LFD` | `SCQ=5+COT=13` 仅项目约定；`ed2` 档位切到 `COT=5/SCQ=0` 共识口径，默认 ed1 不变 | ✅ 已改（ed2 档位） |
-| 2026-11-07→12 | lib60870-C + lib60870.NET + 本仓注入钩子 | **3 WITH_DEACT** | 节 LSQ=3 / 文件 LSQ=1；回 F_AF(3) 后继续；两个独立实现均不等待 COT=8 DEACT；LSQ=2/4 场景由注入钩子合成并回归 | 不要求补发 DEACT；保留可插拔 hook + 默认 no-op | 否（已由注入用例覆盖） |
+| 2026-11-07→12 | lib60870-C + lib60870.NET + 本仓注入钩子 | **3 WITH_DEACT** | 节 LSQ=3 / 文件 LSQ=1；回 F_AF(3) 后继续；两个独立实现均不等待 COT=8 DEACT；LSQ=2/4 场景由注入钩子合成并回归 | 不要求补发 DEACT（仍不自动补发）；子站侧 DEACT 已改为真正中止复位，主站新增显式去激活 API | ✅ 已改（去激活通道，2026-12-06） |
 | 2026-11-07→12 | lib60870-C（800B/2 节）+ **本仓真实 TCP 互测（768B/3 节×256B）+ 560B 上传** | **4 多节 / 双向** | 主站多节接收 800B 完成；本仓从站多节分包 3 节 LSQ=3,3,1 逐节 CHS 无告警、文件逐字节还原；上传方向 560B 落盘 + F_AF 肯定 + COMPLETED；CHS 篡改回否定且不落盘 | 多节下载/上传双向闭环成立；逐节 CHS 校验失败可复现且被拒 | ✅ 已改（从站分包 + 主站上传 API） |
 | 2026-11-07→12 | lib60870-C + lib60870.NET + 本仓注入钩子 | **5 FRQ/SRQ** | 否定 F_FR status=128(0x80)；肯定 0；否定 F_SR SRQ=0x80 由注入钩子复现并按标准中止；两个实现一致 | `0x80` 为否定标志，与当前 `FRQ_NAMES/SRQ_NAMES` 一致 | 否（显示表正确） |
 
